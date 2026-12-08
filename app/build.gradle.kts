@@ -16,15 +16,27 @@ if (buildingRelease && keystoreProps.isEmpty) {
     throw GradleException("keystore.properties not found. Run ./setup.sh once to create the release key.")
 }
 
-// Custom fonts: everything in <project>/fonts is packed into the app's assets/fonts at build time
-val fontAssetsDir = layout.buildDirectory.dir("generated/fontAssets")
-val syncFonts = tasks.register<Sync>("syncFonts") {
-    from(rootProject.file("fonts")) {
-        include("**/*.ttf", "**/*.otf", "**/*.TTF", "**/*.OTF")
-        eachFile { path = name }        // flatten sub-folders
+// Custom fonts: copies everything in <project>/fonts into the app's assets/fonts
+abstract class CopyFontsTask : DefaultTask() {
+    @get:InputFiles
+    abstract val fontFiles: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val root = outputDir.get().asFile
+        root.deleteRecursively()
+        val target = File(root, "fonts").apply { mkdirs() }
+        fontFiles.files.forEach { it.copyTo(File(target, it.name), overwrite = true) }
     }
-    includeEmptyDirs = false
-    into(fontAssetsDir.map { it.dir("fonts") })
+}
+
+val copyFonts = tasks.register<CopyFontsTask>("copyFonts") {
+    fontFiles.from(rootProject.fileTree("fonts") {
+        include("**/*.ttf", "**/*.otf", "**/*.TTF", "**/*.OTF")
+    })
 }
 
 android {
@@ -37,10 +49,6 @@ android {
         targetSdk = 35
         versionCode = 2
         versionName = "1.1"
-    }
-
-    sourceSets {
-        getByName("main") { assets.srcDir(fontAssetsDir) }
     }
 
     signingConfigs {
@@ -74,11 +82,12 @@ android {
     buildFeatures { compose = true }
 }
 
-// Copy the fonts before any assets are merged
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
-    .configureEach { dependsOn(syncFonts) }
-tasks.matching { it.name.startsWith("generate") && it.name.endsWith("Assets") }
-    .configureEach { dependsOn(syncFonts) }
+// Registers the copied fonts as generated assets, so every task that reads assets waits for copyFonts
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(copyFonts, CopyFontsTask::outputDir)
+    }
+}
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.09.03"))

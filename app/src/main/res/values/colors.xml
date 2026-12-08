@@ -1,3 +1,5 @@
 <resources>
     <color name="black">#000000</color>
+    <!-- Shows behind your PNG if it has transparent parts. Set it to your logo's background colour. -->
+    <color name="icon_bg">#000000</color>
 </resources>
