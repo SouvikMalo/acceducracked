@@ -16,6 +16,17 @@ if (buildingRelease && keystoreProps.isEmpty) {
     throw GradleException("keystore.properties not found. Run ./setup.sh once to create the release key.")
 }
 
+// Custom fonts: everything in <project>/fonts is packed into the app's assets/fonts at build time
+val fontAssetsDir = layout.buildDirectory.dir("generated/fontAssets")
+val syncFonts = tasks.register<Sync>("syncFonts") {
+    from(rootProject.file("fonts")) {
+        include("**/*.ttf", "**/*.otf", "**/*.TTF", "**/*.OTF")
+        eachFile { path = name }        // flatten sub-folders
+    }
+    includeEmptyDirs = false
+    into(fontAssetsDir.map { it.dir("fonts") })
+}
+
 android {
     namespace = "com.souvik.sudarshan"
     compileSdk = 35
@@ -24,9 +35,12 @@ android {
         applicationId = "com.souvik.sudarshan"
         minSdk = 23          // Android 6.0 Marshmallow
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
-        vectorDrawables { useSupportLibrary = true }
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    sourceSets {
+        getByName("main") { assets.srcDir(fontAssetsDir) }
     }
 
     signingConfigs {
@@ -59,6 +73,12 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
 }
+
+// Copy the fonts before any assets are merged
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }
+    .configureEach { dependsOn(syncFonts) }
+tasks.matching { it.name.startsWith("generate") && it.name.endsWith("Assets") }
+    .configureEach { dependsOn(syncFonts) }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.09.03"))

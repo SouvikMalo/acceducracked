@@ -16,15 +16,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
-        )
-        setContent { SudarshanApp(resumeTick) }
+        applySystemBars(Repo.isDark(this))
+        setContent { SudarshanApp(resumeTick) { dark -> applySystemBars(dark) } }
     }
 
     override fun onResume() {
         super.onResume()
         resumeTick++
+    }
+
+    private fun applySystemBars(dark: Boolean) {
+        val status = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
+        else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        // Android 6-7 can't draw dark navigation icons, so a light theme keeps a soft dark scrim there
+        val nav = if (dark) SystemBarStyle.dark(Color.TRANSPARENT)
+        else SystemBarStyle.light(Color.TRANSPARENT, 0x801B1B1B.toInt())
+        enableEdgeToEdge(statusBarStyle = status, navigationBarStyle = nav)
     }
 }
