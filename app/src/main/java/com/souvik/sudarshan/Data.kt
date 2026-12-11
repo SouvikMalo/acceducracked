@@ -37,11 +37,18 @@ data class Folder(val title: String, val items: List<Material>) {
 data class Chapter(
     val id: String,
     val title: String,
+    val subject: String,
     val thumbnail: String?,
     val folders: List<Folder>
 ) {
     val items: List<Material> get() = folders.flatMap { it.items }
     val newCount: Int get() = items.count { it.isNew }
+}
+
+/** A group of chapters that share the same "subject" in data.json. */
+data class Subject(val name: String, val chapters: List<Chapter>) {
+    val newCount: Int get() = chapters.sumOf { it.newCount }
+    val fileCount: Int get() = chapters.sumOf { it.items.size }
 }
 
 data class Library(
@@ -50,6 +57,18 @@ data class Library(
     val updated: String,
     val chapters: List<Chapter>
 ) {
+    val hasSubjects: Boolean get() = chapters.any { it.subject.isNotBlank() }
+
+    /** Subjects in the order they first appear in data.json ("physics" and "Physics" are the same subject). */
+    fun subjects(): List<Subject> {
+        val groups = LinkedHashMap<String, Pair<String, MutableList<Chapter>>>()
+        for (c in chapters) {
+            val raw = c.subject.trim()
+            groups.getOrPut(raw.lowercase()) { Pair(raw.ifEmpty { "Other" }, mutableListOf()) }.second += c
+        }
+        return groups.values.map { Subject(it.first, it.second) }.sortedBy { it.name == "Other" }
+    }
+
     fun cleared(chapterId: String) = copy(chapters = chapters.map { c ->
         if (c.id != chapterId) c
         else c.copy(folders = c.folders.map { f -> f.copy(items = f.items.map { it.copy(isNew = false) }) })
@@ -168,6 +187,7 @@ object Repo {
             Chapter(
                 id = text(c, "id").ifBlank { title.lowercase().replace(Regex("[^a-z0-9]+"), "-") },
                 title = title,
+                subject = text(c, "subject"),
                 thumbnail = absolute(text(c, "thumbnail", "image", "thumb", "cover"))
                     ?: folders.flatMap { it.items }.firstNotNullOfOrNull { youtubeId(it.url) }
                         ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" },
