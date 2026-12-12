@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -144,7 +145,8 @@ fun Kind.action(): String = when (this) {
 /* ---------- Search ---------- */
 fun Folder.matches(q: String) = title.contains(q, true) || items.any { it.title.contains(q, true) }
 
-fun Chapter.matches(q: String) = q.isEmpty() || title.contains(q, true) || folders.any { it.matches(q) }
+fun Chapter.matches(q: String) =
+    q.isEmpty() || title.contains(q, true) || subject.contains(q, true) || folders.any { it.matches(q) }
 
 /** Index of the first folder that matches, so the sheet can open it straight away. */
 fun Chapter.matchedFolder(q: String): Int = if (q.isEmpty()) -1 else folders.indexOfFirst { it.matches(q) }
@@ -180,6 +182,7 @@ fun SudarshanApp(resumeTick: Int, onDarkChange: (Boolean) -> Unit) {
     var problem by remember { mutableStateOf<String?>(null) }
     var lastSync by remember { mutableLongStateOf(0L) }
     var query by rememberSaveable { mutableStateOf("") }
+    var subjectName by rememberSaveable { mutableStateOf<String?>(null) }
     var sheetId by rememberSaveable { mutableStateOf<String?>(null) }
     var sheetVisible by rememberSaveable { mutableStateOf(false) }
 
@@ -213,8 +216,11 @@ fun SudarshanApp(resumeTick: Int, onDarkChange: (Boolean) -> Unit) {
             sheetVisible = false
         }
     }
+    val subjects = remember(lib) { lib?.subjects().orEmpty() }
+    val subject = subjects.firstOrNull { it.name == subjectName }
     BackHandler(enabled = sheetVisible, onBack = close)
-    BackHandler(enabled = !sheetVisible && query.isNotEmpty()) { query = "" }
+    BackHandler(enabled = !sheetVisible && subject != null) { subjectName = null }
+    BackHandler(enabled = !sheetVisible && subject == null && query.isNotEmpty()) { query = "" }
 
     val palette = if (dark) DarkPalette else LightPalette
     val blurRadius by animateDpAsState(if (sheetVisible) 18.dp else 0.dp, tween(320), label = "blur")
@@ -225,19 +231,47 @@ fun SudarshanApp(resumeTick: Int, onDarkChange: (Boolean) -> Unit) {
             LocalTextStyle provides TextStyle(fontFamily = fontFamily)
         ) {
             Box(Modifier.fillMaxSize().background(palette.section)) {
-                HomeScreen(
-                    lib = lib, refreshing = refreshing, problem = problem,
-                    query = query, onQueryChange = { query = it },
-                    onRefresh = { scope.launch { sync(manual = true) } },
-                    onOpen = { sheetId = it.id; sheetVisible = true },
-                    onToggleTheme = {
-                        dark = !dark
-                        Repo.setDark(ctx, dark)
-                        onDarkChange(dark)
-                    },
-                    // real blur needs Android 12+; older phones get the dim scrim only
-                    modifier = if (Build.VERSION.SDK_INT >= 31) Modifier.blur(blurRadius) else Modifier
-                )
+                Box(
+                    Modifier.fillMaxSize()
+                        // real blur needs Android 12+; older phones get the dim scrim only
+                        .then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(blurRadius) else Modifier)
+                ) {
+                    AnimatedContent(
+                        targetState = subject,
+                        contentKey = { it?.name },
+                        transitionSpec = {
+                            val forward = targetState != null
+                            val t = tween<IntOffset>(380, easing = EaseOutCubic)
+                            (if (forward)
+                                slideInHorizontally(t) { it } togetherWith
+                                        (slideOutHorizontally(t) { -it / 4 } + fadeOut(tween(380)))
+                            else
+                                (slideInHorizontally(t) { -it / 4 } + fadeIn(tween(380))) togetherWith
+                                        slideOutHorizontally(t) { it })
+                                .apply { targetContentZIndex = if (forward) 1f else 0f }
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "subjects"
+                    ) { s ->
+                        if (s == null) HomeScreen(
+                            lib = lib, subjects = subjects, refreshing = refreshing, problem = problem,
+                            query = query, onQueryChange = { query = it },
+                            onRefresh = { scope.launch { sync(manual = true) } },
+                            onOpenSubject = { subjectName = it.name },
+                            onOpen = { sheetId = it.id; sheetVisible = true },
+                            onToggleTheme = {
+                                dark = !dark
+                                Repo.setDark(ctx, dark)
+                                onDarkChange(dark)
+                            }
+                        ) else SubjectScreen(
+                            s, refreshing,
+                            onRefresh = { scope.launch { sync(manual = true) } },
+                            onBack = { subjectName = null },
+                            onOpen = { sheetId = it.id; sheetVisible = true }
+                        )
+                    }
+                }
                 ChapterSheet(sheetChapter, sheetVisible, query.trim(), close) { openLink(ctx, it.url) }
             }
         }
@@ -267,15 +301,26 @@ fun NewDot() {
 }
 
 /* ---------- Home ---------- */
+private val SubjectColors = listOf(
+    listOf(Color(0xFFFFCB45), Color(0xFFFFA41C)),
+    listOf(Color(0xFF5AC8FA), Color(0xFF0A84FF)),
+    listOf(Color(0xFF6BE585), Color(0xFF30B050)),
+    listOf(Color(0xFFBF5AF2), Color(0xFF7D3CCF)),
+    listOf(Color(0xFFFF6482), Color(0xFFFF375F)),
+    listOf(Color(0xFF64D2FF), Color(0xFF30B0C7))
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     lib: Library?,
+    subjects: List<Subject>,
     refreshing: Boolean,
     problem: String?,
     query: String,
     onQueryChange: (String) -> Unit,
     onRefresh: () -> Unit,
+    onOpenSubject: (Subject) -> Unit,
     onOpen: (Chapter) -> Unit,
     onToggleTheme: () -> Unit,
     modifier: Modifier = Modifier
@@ -289,6 +334,8 @@ fun HomeScreen(
     val scrim by animateFloatAsState(if (pastHero) 1f else 0f, label = "scrim")
     val q = query.trim()
     val chapters = remember(lib, q) { lib?.chapters.orEmpty().filter { it.matches(q) } }
+    val grouped = lib?.hasSubjects == true
+    val showSubjects = grouped && q.isEmpty()
 
     Box(modifier.fillMaxSize().background(p.section)) {
         PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
@@ -316,7 +363,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            if (q.isEmpty()) "Chapters" else "Results",
+                            when { q.isNotEmpty() -> "Results"; grouped -> "Subjects"; else -> "Chapters" },
                             color = p.text, fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp
                         )
                         if (problem != null && lib != null) {
@@ -349,7 +396,7 @@ fun HomeScreen(
                     }
                     chapters.isEmpty() && q.isNotEmpty() -> item {
                         Text(
-                            "Nothing matches \u201C$q\u201D. Try a chapter name, a lecture or \u201Cnotes\u201D.",
+                            "Nothing matches \u201C$q\u201D. Try a subject, chapter, lecture or \u201Cnotes\u201D.",
                             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
                             color = p.secondary, fontSize = 15.sp, textAlign = TextAlign.Center
                         )
@@ -363,8 +410,14 @@ fun HomeScreen(
                     }
                 }
 
-                items(chapters, key = { it.id }) { c ->
-                    ChapterCard(c, q, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 18.dp)) { onOpen(c) }
+                if (showSubjects) {
+                    itemsIndexed(subjects, key = { _, s -> "subject-" + s.name }) { i, s ->
+                        SubjectCard(s, i, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) { onOpenSubject(s) }
+                    }
+                } else {
+                    items(chapters, key = { it.id }) { c ->
+                        ChapterCard(c, q, grouped && q.isNotEmpty(), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 18.dp)) { onOpen(c) }
+                    }
                 }
 
                 if (!lib?.updated.isNullOrBlank() && q.isEmpty()) item {
@@ -381,6 +434,102 @@ fun HomeScreen(
                 .graphicsLayer { alpha = scrim }
                 .background(p.section.copy(alpha = 0.95f))
         )
+    }
+}
+
+/** One card per subject: tap it to open that subject's chapters. */
+@Composable
+fun SubjectCard(s: Subject, index: Int, modifier: Modifier, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.card)
+            .pressable(onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(64.dp).clip(RoundedCornerShape(16.dp))
+                .background(Brush.linearGradient(SubjectColors[index % SubjectColors.size])),
+            contentAlignment = Alignment.Center
+        ) { Icon(painterResource(R.drawable.ic_folder), null, tint = Color.White, modifier = Modifier.size(32.dp)) }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(s.name, color = p.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(2.dp))
+            Row {
+                val n = s.chapters.size
+                Text("$n ${if (n == 1) "chapter" else "chapters"}", color = p.secondary, fontSize = 15.sp)
+                if (s.newCount > 0) Text("   ${s.newCount} new", color = Blue, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = p.chevron, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** The chapters of one subject. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SubjectScreen(
+    s: Subject,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit,
+    onOpen: (Chapter) -> Unit
+) {
+    val p = LocalPalette.current
+    val list = rememberLazyListState()
+    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val collapsed by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 90 } }
+    val barAlpha by animateFloatAsState(if (collapsed) 1f else 0f, tween(200), label = "bar")
+
+    Box(Modifier.fillMaxSize().background(p.section)) {
+        PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = top + 56.dp, bottom = bottom + 32.dp)
+            ) {
+                item(key = "header") {
+                    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp)) {
+                        Text("SUBJECT", color = p.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(s.name, color = p.text, fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                        Spacer(Modifier.height(2.dp))
+                        val n = s.chapters.size
+                        Text(
+                            "$n ${if (n == 1) "chapter" else "chapters"}, ${s.fileCount} files",
+                            color = p.secondary, fontSize = 15.sp
+                        )
+                    }
+                }
+                items(s.chapters, key = { it.id }) { c ->
+                    ChapterCard(c, "", false, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 18.dp)) { onOpen(c) }
+                }
+            }
+        }
+
+        // translucent bar with the back button; the title fades in once the large title scrolls away
+        Box(Modifier.fillMaxWidth().height(top + 48.dp)) {
+            Box(Modifier.matchParentSize().graphicsLayer { alpha = barAlpha }.background(p.section.copy(alpha = 0.95f)))
+            HorizontalDivider(
+                Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = barAlpha },
+                thickness = 0.5.dp, color = p.line
+            )
+            Text(
+                s.name,
+                Modifier.align(Alignment.BottomCenter).padding(start = 64.dp, end = 64.dp, bottom = 13.dp)
+                    .graphicsLayer { alpha = barAlpha },
+                color = p.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 5.dp)
+                    .size(38.dp).clip(CircleShape).background(p.chip).pressable(onBack),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Back", tint = Blue, modifier = Modifier.size(28.dp))
+            }
+        }
     }
 }
 
@@ -475,7 +624,7 @@ fun SearchBar(value: String, onChange: (String) -> Unit, onSubmit: () -> Unit) {
 }
 
 @Composable
-fun ChapterCard(c: Chapter, q: String, modifier: Modifier, onClick: () -> Unit) {
+fun ChapterCard(c: Chapter, q: String, showSubject: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val p = LocalPalette.current
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.card).pressable(onClick)) {
         Artwork(c.thumbnail, c.title, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
@@ -484,7 +633,11 @@ fun ChapterCard(c: Chapter, q: String, modifier: Modifier, onClick: () -> Unit) 
             Spacer(Modifier.height(4.dp))
             Row {
                 val n = c.items.size
-                Text("$n ${if (n == 1) "file" else "files"}", color = p.secondary, fontSize = 15.sp)
+                val files = "$n ${if (n == 1) "file" else "files"}"
+                Text(
+                    if (showSubject && c.subject.isNotBlank()) "${c.subject}, $files" else files,
+                    color = p.secondary, fontSize = 15.sp
+                )
                 if (c.newCount > 0) Text("   ${c.newCount} new", color = Blue, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             }
             val hit = c.matchedFolder(q)
