@@ -75,10 +75,22 @@ data class Library(
     })
 }
 
+/** The two libraries the app can show. Each one reads its own JSON file from the website. */
+enum class Source(
+    val id: String,
+    val label: String,
+    val file: String,
+    val cache: String,
+    val fallbackTitle: String,
+    val fallbackTagline: String
+) {
+    PHYSICS("physics", "Physics Dada", "data.json", "library.json", "Sudarshan XII", "Class XII lectures and practice sheets, sorted by chapter."),
+    SOMS("soms", "SomsClassroom", "data_soms.json", "library_soms.json", "SomsClassroom", "Lessons and study material, sorted by chapter.")
+}
+
 object Repo {
     const val BASE = "https://souvikmalo.github.io/sudarshanxii/"
-    private const val DATA = BASE + "data.json"
-    private const val CACHE = "library.json"
+    private const val KEY_SOURCE = "source"
     private const val PREFS = "sudarshan"
     private const val KEY_SEEN = "seen"
     private const val KEY_INIT = "init"
@@ -94,6 +106,11 @@ object Repo {
     fun host(url: String): String = runCatching { URL(url).host.removePrefix("www.") }.getOrDefault("Link")
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun getSource(ctx: Context): Source =
+        Source.entries.firstOrNull { it.id == prefs(ctx).getString(KEY_SOURCE, null) } ?: Source.PHYSICS
+
+    fun setSource(ctx: Context, source: Source) = prefs(ctx).edit().putString(KEY_SOURCE, source.id).apply()
 
     fun isDark(ctx: Context) = prefs(ctx).getBoolean(KEY_DARK, true)
     fun setDark(ctx: Context, dark: Boolean) = prefs(ctx).edit().putBoolean(KEY_DARK, dark).apply()
@@ -171,11 +188,13 @@ object Repo {
         return order.map { (name, items) -> Folder(name, items) }
     }
 
-    private fun parse(ctx: Context, text: String): Library {
+    private fun parse(ctx: Context, text: String, source: Source): Library {
         val root = JSONObject(text)
         val p = prefs(ctx)
+        // Physics Dada keeps the original key so existing installs don't see everything as new again
+        val initKey = if (source == Source.PHYSICS) KEY_INIT else "${KEY_INIT}_${source.id}"
         val s = Seen(
-            firstRun = !p.getBoolean(KEY_INIT, false),
+            firstRun = !p.getBoolean(initKey, false),
             urls = p.getStringSet(KEY_SEEN, emptySet())!!.toSet()
         )
 
@@ -199,12 +218,12 @@ object Repo {
         if (s.firstRun) {
             val all = HashSet(s.urls)
             all += chapters.flatMap { c -> c.items.map { it.url } }
-            p.edit().putBoolean(KEY_INIT, true).putStringSet(KEY_SEEN, all).apply()
+            p.edit().putBoolean(initKey, true).putStringSet(KEY_SEEN, all).apply()
         }
 
         return Library(
-            title = text(root, "title").ifBlank { "Sudarshan XII" },
-            tagline = text(root, "tagline").ifBlank { "Class XII lectures and practice sheets, sorted by chapter." },
+            title = text(root, "title").ifBlank { source.fallbackTitle },
+            tagline = text(root, "tagline").ifBlank { source.fallbackTagline },
             updated = text(root, "updated"),
             chapters = chapters
         )
@@ -217,23 +236,29 @@ object Repo {
         p.edit().putStringSet(KEY_SEEN, HashSet(s)).apply()
     }
 
-    suspend fun loadCached(ctx: Context): Library? = withContext(Dispatchers.IO) {
-        val f = File(ctx.filesDir, CACHE)
-        if (!f.exists()) null else runCatching { parse(ctx, f.readText()) }.getOrNull()
+    suspend fun loadCached(ctx: Context, source: Source): Library? = withContext(Dispatchers.IO) {
+        val f = File(ctx.filesDir, source.cache)
+        if (!f.exists()) null else runCatching { parse(ctx, f.readText(), source) }.getOrNull()
     }
 
-    suspend fun fetch(ctx: Context): Library = withContext(Dispatchers.IO) {
+    /** Returns null when the file doesn't exist on the website (HTTP 404), e.g. data_soms.json before it's created. */
+    suspend fun fetch(ctx: Context, source: Source): Library? = withContext(Dispatchers.IO) {
         // Timestamp skips GitHub Pages' cache so new links appear right away
-        val conn = URL("$DATA?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection
+        val conn = URL("$BASE${source.file}?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection
         conn.connectTimeout = 10_000
         conn.readTimeout = 10_000
         conn.useCaches = false
         conn.setRequestProperty("Cache-Control", "no-cache")
         try {
-            if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+            val code = conn.responseCode
+            if (code == 404) {
+                File(ctx.filesDir, source.cache).delete()
+                return@withContext null
+            }
+            if (code != 200) error("HTTP $code")
             val text = conn.inputStream.bufferedReader().use { it.readText() }
-            val lib = parse(ctx, text)          // validate before overwriting the cache
-            File(ctx.filesDir, CACHE).writeText(text)
+            val lib = parse(ctx, text, source)      // validate before overwriting the cache
+            File(ctx.filesDir, source.cache).writeText(text)
             lib
         } finally {
             conn.disconnect()

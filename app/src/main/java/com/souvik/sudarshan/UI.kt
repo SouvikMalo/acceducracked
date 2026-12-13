@@ -92,6 +92,7 @@ data class Palette(
     val chip: Color,
     val field: Color,
     val fieldBorder: Color,
+    val pill: Color,
     val titleTop: Color,
     val titleBottom: Color,
     val glowBlue: Color,
@@ -103,7 +104,7 @@ val DarkPalette = Palette(
     dark = true, hero = Color(0xFF000000), section = Color(0xFF111112), card = Color(0xFF1C1C1E),
     sheet = Color(0xFF1C1C1E), raised = Color(0xFF2A2A2D), text = Color.White, secondary = Color(0xFF8E8E93),
     line = Color(0xFF38383A), closeBg = Color(0xFF3A3A3C), chevron = Color(0xFF636366),
-    chip = Color(0x22FFFFFF), field = Color(0x1FFFFFFF), fieldBorder = Color(0x26FFFFFF),
+    chip = Color(0x22FFFFFF), field = Color(0x1FFFFFFF), fieldBorder = Color(0x26FFFFFF), pill = Color(0xFF48484A),
     titleTop = Color.White, titleBottom = Color(0xFF9C9CA1),
     glowBlue = Color(0x66123A5E), glowPurple = Color(0x5534124A), glowAmber = Color(0x44402A08)
 )
@@ -112,7 +113,7 @@ val LightPalette = Palette(
     dark = false, hero = Color(0xFFFFFFFF), section = Color(0xFFF2F2F7), card = Color.White,
     sheet = Color.White, raised = Color(0xFFF2F2F7), text = Color.Black, secondary = Color(0xFF6E6E73),
     line = Color(0xFFD8D8DC), closeBg = Color(0xFFE9E9EB), chevron = Color(0xFFC4C4C7),
-    chip = Color(0x0F000000), field = Color(0x0D000000), fieldBorder = Color(0x14000000),
+    chip = Color(0x0F000000), field = Color(0x0D000000), fieldBorder = Color(0x14000000), pill = Color.White,
     titleTop = Color(0xFF1C1C1E), titleBottom = Color(0xFF6E6E73),
     glowBlue = Color(0x88CFE4FF), glowPurple = Color(0x77EBDDFF), glowAmber = Color(0x66FFEBC7)
 )
@@ -177,33 +178,45 @@ fun SudarshanApp(resumeTick: Int, onDarkChange: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     val fontFamily = remember { AppFonts.load(ctx) }
     var dark by remember { mutableStateOf(Repo.isDark(ctx)) }
-    var lib by remember { mutableStateOf<Library?>(null) }
+    var source by remember { mutableStateOf(Repo.getSource(ctx)) }
+    val libs = remember { mutableStateMapOf<Source, Library>() }
+    val missing = remember { mutableStateMapOf<Source, Boolean>() }
+    val problems = remember { mutableStateMapOf<Source, String>() }
+    val lastSyncs = remember { mutableMapOf<Source, Long>() }
+    val lib = libs[source]
+    val problem = problems[source]
     var refreshing by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var lastSync by remember { mutableLongStateOf(0L) }
     var query by rememberSaveable { mutableStateOf("") }
     var subjectName by rememberSaveable { mutableStateOf<String?>(null) }
     var sheetId by rememberSaveable { mutableStateOf<String?>(null) }
     var sheetVisible by rememberSaveable { mutableStateOf(false) }
 
-    suspend fun sync(manual: Boolean) {
-        if (!manual && System.currentTimeMillis() - lastSync < 20_000) return
+    suspend fun sync(src: Source, manual: Boolean) {
+        val recent = System.currentTimeMillis() - (lastSyncs[src] ?: 0L) < 20_000
+        if (!manual && recent && (libs[src] != null || missing[src] == true)) return
         if (manual) refreshing = true
         try {
-            lib = Repo.fetch(ctx)
-            problem = null
-            lastSync = System.currentTimeMillis()
+            val fresh = Repo.fetch(ctx, src)
+            if (fresh == null) {
+                libs.remove(src)
+                missing[src] = true
+            } else {
+                libs[src] = fresh
+                missing[src] = false
+            }
+            problems.remove(src)
+            lastSyncs[src] = System.currentTimeMillis()
         } catch (e: Exception) {
-            problem = if (lib == null)
-                "Can't reach Sudarshan XII. Check your internet, then pull down to try again."
+            problems[src] = if (libs[src] == null)
+                "Can't reach ${src.label}. Check your internet, then pull down to try again."
             else "You're offline. Showing the last saved list."
         }
         refreshing = false
     }
 
-    LaunchedEffect(resumeTick) {
-        if (lib == null) lib = Repo.loadCached(ctx)
-        sync(manual = false)
+    LaunchedEffect(resumeTick, source) {
+        if (libs[source] == null) Repo.loadCached(ctx, source)?.let { libs[source] = it }
+        sync(source, manual = false)
     }
 
     val sheetChapter = lib?.chapters?.firstOrNull { it.id == sheetId }
@@ -211,7 +224,7 @@ fun SudarshanApp(resumeTick: Int, onDarkChange: (Boolean) -> Unit) {
         if (sheetVisible) {
             sheetChapter?.let { c ->
                 Repo.markSeen(ctx, c.items.map { it.url })
-                lib = lib?.cleared(c.id)
+                libs[source]?.let { libs[source] = it.cleared(c.id) }
             }
             sheetVisible = false
         }
@@ -255,8 +268,17 @@ fun SudarshanApp(resumeTick: Int, onDarkChange: (Boolean) -> Unit) {
                     ) { s ->
                         if (s == null) HomeScreen(
                             lib = lib, subjects = subjects, refreshing = refreshing, problem = problem,
+                            source = source, missing = missing[source] == true,
+                            onSourceChange = {
+                                if (it != source) {
+                                    source = it
+                                    Repo.setSource(ctx, it)
+                                    subjectName = null
+                                    query = ""
+                                }
+                            },
                             query = query, onQueryChange = { query = it },
-                            onRefresh = { scope.launch { sync(manual = true) } },
+                            onRefresh = { scope.launch { sync(source, manual = true) } },
                             onOpenSubject = { subjectName = it.name },
                             onOpen = { sheetId = it.id; sheetVisible = true },
                             onToggleTheme = {
@@ -266,7 +288,7 @@ fun SudarshanApp(resumeTick: Int, onDarkChange: (Boolean) -> Unit) {
                             }
                         ) else SubjectScreen(
                             s, refreshing,
-                            onRefresh = { scope.launch { sync(manual = true) } },
+                            onRefresh = { scope.launch { sync(source, manual = true) } },
                             onBack = { subjectName = null },
                             onOpen = { sheetId = it.id; sheetVisible = true }
                         )
@@ -317,6 +339,9 @@ fun HomeScreen(
     subjects: List<Subject>,
     refreshing: Boolean,
     problem: String?,
+    source: Source,
+    missing: Boolean,
+    onSourceChange: (Source) -> Unit,
     query: String,
     onQueryChange: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -346,8 +371,10 @@ fun HomeScreen(
             ) {
                 item(key = "hero") {
                     Hero(
-                        title = lib?.title ?: "Sudarshan XII",
-                        tagline = lib?.tagline ?: "Class XII lectures and practice sheets, sorted by chapter.",
+                        title = lib?.title ?: source.fallbackTitle,
+                        tagline = lib?.tagline ?: source.fallbackTagline,
+                        source = source,
+                        onSourceChange = onSourceChange,
                         top = top,
                         query = query,
                         onQueryChange = onQueryChange,
@@ -358,7 +385,7 @@ fun HomeScreen(
                 item(key = "section") {
                     Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 40.dp, bottom = 20.dp)) {
                         Text(
-                            (if (q.isEmpty()) lib?.title ?: "Sudarshan XII" else "Search").uppercase(),
+                            (if (q.isEmpty()) lib?.title ?: source.fallbackTitle else "Search").uppercase(),
                             color = p.secondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp
                         )
                         Spacer(Modifier.height(6.dp))
@@ -374,6 +401,7 @@ fun HomeScreen(
                 }
 
                 when {
+                    missing && lib == null -> item { NothingHere() }
                     lib == null && problem == null -> item {
                         Box(Modifier.fillMaxWidth().padding(top = 40.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = p.secondary, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
@@ -401,13 +429,7 @@ fun HomeScreen(
                             color = p.secondary, fontSize = 15.sp, textAlign = TextAlign.Center
                         )
                     }
-                    chapters.isEmpty() -> item {
-                        Text(
-                            "Chapters will appear here as soon as they're added to the website.",
-                            Modifier.fillMaxWidth().padding(24.dp),
-                            color = p.secondary, fontSize = 15.sp, textAlign = TextAlign.Center
-                        )
-                    }
+                    chapters.isEmpty() -> item { NothingHere() }
                 }
 
                 if (showSubjects) {
@@ -537,6 +559,8 @@ fun SubjectScreen(
 fun Hero(
     title: String,
     tagline: String,
+    source: Source,
+    onSourceChange: (Source) -> Unit,
     top: Dp,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -566,8 +590,10 @@ fun Hero(
                 )
             )
             Spacer(Modifier.height(14.dp))
-            Text(tagline, color = p.secondary, fontSize = 17.sp, lineHeight = 24.sp, textAlign = TextAlign.Center)
+            if (tagline.isNotBlank()) Text(tagline, color = p.secondary, fontSize = 17.sp, lineHeight = 24.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(28.dp))
+            SourceSwitch(source, onSourceChange)
+            Spacer(Modifier.height(12.dp))
             SearchBar(query, onQueryChange, onSubmit)
         }
         Box(
@@ -580,6 +606,52 @@ fun Hero(
                 contentDescription = "Switch theme", tint = p.text, modifier = Modifier.size(21.dp)
             )
         }
+    }
+}
+
+/** Rounded switch between the two libraries (Physics Dada / SomsClassroom). */
+@Composable
+fun SourceSwitch(selected: Source, onSelect: (Source) -> Unit) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(14.dp)
+    val options = Source.entries
+    BoxWithConstraints(
+        Modifier.widthIn(max = 460.dp).fillMaxWidth().height(46.dp)
+            .clip(shape).background(p.field).border(0.5.dp, p.fieldBorder, shape).padding(3.dp)
+    ) {
+        val w = maxWidth / options.size
+        val x by animateDpAsState(w * options.indexOf(selected), spring(dampingRatio = 0.82f, stiffness = 520f), label = "source")
+        Box(Modifier.offset(x = x).width(w).fillMaxHeight().clip(RoundedCornerShape(11.dp)).background(p.pill))
+        Row(Modifier.fillMaxSize()) {
+            options.forEach { o ->
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .clickable(remember { MutableInteractionSource() }, null) { onSelect(o) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        o.label,
+                        color = if (o == selected) p.text else p.secondary,
+                        fontSize = 15.sp,
+                        fontWeight = if (o == selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NothingHere() {
+    val p = LocalPalette.current
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Nothing to show here", color = p.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(6.dp))
+        Text("New lessons will appear as soon as they're added.", color = p.secondary, fontSize = 15.sp, textAlign = TextAlign.Center)
     }
 }
 
